@@ -980,11 +980,23 @@ error:
 }
 
 
+static bool zcbor_bstr_expect_wrapper(zcbor_state_t *state, void *expected)
+{
+	return zcbor_bstr_expect(state, (struct zcbor_string *)expected);
+}
+
+
+static bool zcbor_tstr_expect_wrapper(zcbor_state_t *state, void *expected)
+{
+	return zcbor_tstr_expect(state, (struct zcbor_string *)expected);
+}
+
+
 bool zcbor_search_key_bstr_ptr(zcbor_state_t *state, char const *ptr, size_t len)
 {
 	struct zcbor_string zs = { .value = (const uint8_t *)ptr, .len = len };
 
-	return zcbor_unordered_map_search((zcbor_decoder_t *)zcbor_bstr_expect, state, &zs);
+	return zcbor_unordered_map_search(zcbor_bstr_expect_wrapper, state, &zs);
 }
 
 
@@ -992,7 +1004,7 @@ bool zcbor_search_key_tstr_ptr(zcbor_state_t *state, char const *ptr, size_t len
 {
 	struct zcbor_string zs = { .value = (const uint8_t *)ptr, .len = len };
 
-	return zcbor_unordered_map_search((zcbor_decoder_t *)zcbor_tstr_expect, state, &zs);
+	return zcbor_unordered_map_search(zcbor_tstr_expect_wrapper, state, &zs);
 }
 
 
