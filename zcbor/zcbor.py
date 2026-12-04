@@ -2268,7 +2268,7 @@ class CodeGenerator(CddlXcoder):
             return (None, None)
 
         if self.type == "OTHER":
-            return self.my_types[self.value].single_func(access, union_int)
+            return self.my_types[self.value].single_func(access, union_int, ptr_result=ptr_result)
 
         func_name = self.single_func_prim_name(union_int, ptr_result=ptr_result)
         if func_name is None:
@@ -2288,12 +2288,13 @@ class CodeGenerator(CddlXcoder):
 
         return (func_name, arg)
 
-    def single_func(self, access=None, union_int=None):
+    def single_func(self, access=None, union_int=None, ptr_result=False):
         """Return the function name and arguments to call to encode/decode this element."""
         if self.single_func_impl_condition():
             return (self.xcode_func_name(), deref_if_not_null(access or self.var_access()))
         else:
-            return self.single_func_prim(access or self.val_access(), union_int)
+            return self.single_func_prim(access or self.val_access(), union_int,
+                                         ptr_result=ptr_result)
 
     def repeated_single_func(self, ptr_result=False):
         """Return the function name and arguments to call to encode/decode the repeated
@@ -2652,6 +2653,11 @@ int cbor_{self.xcode_func_name()}(
 
 
 class CodeRenderer():
+    EXACT_CALLBACK_FUNCS = {
+        "decode": frozenset({"zcbor_any_skip", "zcbor_nil_expect", "zcbor_undefined_expect"}),
+        "encode": frozenset({"zcbor_nil_put", "zcbor_undefined_put"}),
+    }
+
     def __init__(self, entry_types, modes, print_time, default_max_qty, git_sha='', file_header=''):
         self.entry_types = entry_types
         self.print_time = print_time
@@ -2659,6 +2665,7 @@ class CodeRenderer():
 
         self.sorted_types = dict()
         self.functions = dict()
+        self.func_map = dict()
         self.type_defs = dict()
 
         # Sort type definitions so the typedefs will come in the correct order in the header file
@@ -2669,6 +2676,7 @@ class CodeRenderer():
 
             self.functions[mode] = self.unique_funcs(mode)
             self.functions[mode] = self.used_funcs(mode)
+            self.func_map[mode] = {f.func_name: f for f in self.functions[mode]}
             self.type_defs[mode] = self.unique_types(mode)
 
         self.version = __version__
@@ -2754,8 +2762,34 @@ static bool {xcoder.func_name}(zcbor_state_t *state, {"" if mode == "decode" els
             if struct_ptr_name(mode) in xcoder.body else "void"} *{struct_ptr_name(mode)});
             """.strip()
 
-    def render_function(self, xcoder, mode):
-        body = xcoder.body
+    def is_exact_callback(self, func_name, mode, entry=False):
+        """Whether func_name already matches zcbor_decoder_t (or zcbor_encoder_t if not entry)."""
+        if entry and mode != "decode":
+            return False
+        if func_name in self.EXACT_CALLBACK_FUNCS[mode]:
+            return True
+        xcoder = self.func_map[mode].get(func_name)
+        return xcoder is not None and struct_ptr_name(mode) not in xcoder.body
+
+    def get_callback_wrapper(self, func_name, mode, wrappers, entry=False):
+        """Return a zcbor_decoder_t/zcbor_encoder_t-compatible symbol for func_name."""
+        if self.is_exact_callback(func_name, mode, entry=entry):
+            return func_name
+        use_const = (mode == "encode") and not entry
+        prefix = "entry_" if (entry and mode == "encode") else "wrapper_"
+        wrapper_name = f"{prefix}{func_name}"
+        if wrapper_name not in wrappers:
+            arg_name = struct_ptr_name(mode)
+            const_qual = "const " if use_const else ""
+            wrappers[wrapper_name] = f"""
+static bool {wrapper_name}(zcbor_state_t *state, {const_qual}void *{arg_name})
+{{
+	return {func_name}(state, {arg_name});
+}}"""
+        return wrapper_name
+
+    def render_function(self, xcoder, mode, wrappers):
+        orig_body = xcoder.body
 
         # Define the subroutine "paren" that matches parenthesised expressions.
         paren_re = r'(?(DEFINE)(?P<paren>\(((?>[^\(\)]+|(?&paren))*)\)))'
@@ -2768,9 +2802,9 @@ static bool {xcoder.func_name}(zcbor_state_t *state, {"" if mode == "decode" els
         multi_re = rf'{paren_re}zcbor_multi_(en|de)code\(({arg_re},){{3}} {call_re}'
         present_re = rf'{paren_re}zcbor_present_(en|de)code\({arg_re}, {call_re}\)'
         map_re = rf'{paren_re}zcbor_unordered_map_search\({call_re}\)'
-        all_funcs = chain(getrp(multi_re).finditer(body),
-                          getrp(present_re).finditer(body),
-                          getrp(map_re).finditer(body))
+        all_funcs = chain(getrp(multi_re).finditer(orig_body),
+                          getrp(present_re).finditer(orig_body),
+                          getrp(map_re).finditer(orig_body))
         arg_test = ""
         calls = ("\n		".join(
             (f"{m.group('func')}({m.group('state')}, {m.group('arg')});" for m in (all_funcs))))
@@ -2783,11 +2817,23 @@ static bool {xcoder.func_name}(zcbor_state_t *state, {"" if mode == "decode" els
 		{calls}
 	}}
 """
+        cast_re = (
+            rf'{paren_re}'
+            rf'(?P<prefix>(?:zcbor_multi_(?:en|de)code(?:_minmax)?\(({arg_re},){{3}} '
+            rf'|zcbor_present_(?:en|de)code\({arg_re}, '
+            rf'|zcbor_unordered_map_search\())'
+            rf'\(zcbor_(?:en|de)coder_t \*\)(?P<func>[A-Za-z_][A-Za-z0-9_]*)'
+            rf'(?=, state,)')
+        body = getrp(cast_re).sub(
+            lambda m: (
+                m.group('prefix')
+                + self.get_callback_wrapper(m.group('func'), mode, wrappers)),
+            orig_body)
         return f"""
 static bool {xcoder.func_name}(
 		zcbor_state_t *state, {"" if mode == "decode" else "const "}{
             xcoder.type_name
-            if struct_ptr_name(mode) in body else "void"} *{struct_ptr_name(mode)})
+            if struct_ptr_name(mode) in orig_body else "void"} *{struct_ptr_name(mode)})
 {{
 	zcbor_log("%s\\r\\n", __func__);
 	{"struct zcbor_string tmp_str;" if "tmp_str" in body else ""}
@@ -2799,16 +2845,17 @@ static bool {xcoder.func_name}(
 	return res;
 }}""".replace("	\n", "")  # call replace() to remove empty lines.
 
-    def render_entry_function(self, xcoder, mode):
+    def render_entry_function(self, xcoder, mode, wrappers):
         """Render a single entry function (API function) with signature and body."""
         func_name, func_arg = (xcoder.xcode_func_name(), struct_ptr_name(mode))
+        callback = self.get_callback_wrapper(func_name, mode, wrappers, entry=True)
         return f"""
 {xcoder.public_xcode_func_sig()}
 {{
 	zcbor_state_t states[{xcoder.num_backups() + 2}];
 
 	return zcbor_entry_function(payload, payload_len, (void *){func_arg}, payload_len_out, states,
-		(zcbor_decoder_t *){func_name}, sizeof(states) / sizeof(zcbor_state_t), {
+		{callback}, sizeof(states) / sizeof(zcbor_state_t), {
             xcoder.list_counts()[1]});
 }}"""
 
@@ -2827,6 +2874,14 @@ do { \\
 		zcbor_log("%s success\\r\\n", func); \\
 	} \\
 } while(0)"""
+        wrappers = dict()
+        rendered_funcs = [self.render_function(xcoder, mode, wrappers)
+                          for xcoder in self.functions[mode]]
+        rendered_entries = [self.render_entry_function(xcoder, mode, wrappers)
+                            for xcoder in self.entry_types[mode]]
+        wrapper_section = (
+            f"{linesep}{linesep.join(wrappers.values())}{linesep}"
+            if wrappers else "")
         return f"""/*{self.render_file_header(" *")}
  */
 
@@ -2845,10 +2900,10 @@ do { \\
 {log_result_define}
 
 {linesep.join([self.render_forward_declaration(xcoder, mode) for xcoder in self.functions[mode]])}
+{wrapper_section}
+{linesep.join(rendered_funcs)}
 
-{linesep.join([self.render_function(xcoder, mode) for xcoder in self.functions[mode]])}
-
-{linesep.join([self.render_entry_function(xcoder, mode) for xcoder in self.entry_types[mode]])}
+{linesep.join(rendered_entries)}
 """
 
     def render_h_file(self, type_def_file, header_guard, mode):

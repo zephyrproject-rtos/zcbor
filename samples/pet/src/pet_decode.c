@@ -32,12 +32,23 @@
 static bool decode_Pet(zcbor_state_t *state, struct Pet *result);
 
 
+static bool wrapper_zcbor_tstr_decode(zcbor_state_t *state, void *result)
+{
+	return zcbor_tstr_decode(state, result);
+}
+
+static bool wrapper_decode_Pet(zcbor_state_t *state, void *result)
+{
+	return decode_Pet(state, result);
+}
+
+
 static bool decode_Pet(
 		zcbor_state_t *state, struct Pet *result)
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_list_start_decode(state) && ((zcbor_multi_decode(1, 3, &(*result).names_count, (zcbor_decoder_t *)zcbor_tstr_decode, state, (*&(*result).names), sizeof(struct zcbor_string))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state)))
+	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_list_start_decode(state) && ((zcbor_multi_decode(1, 3, &(*result).names_count, wrapper_zcbor_tstr_decode, state, (*&(*result).names), sizeof(struct zcbor_string))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state)))
 	&& ((zcbor_bstr_decode(state, (&(*result).birthday)))
 	&& ((((((*result).birthday.len == 8)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
 	&& ((((zcbor_uint_decode(state, &(*result).species_choice, sizeof((*result).species_choice)))) && ((((((*result).species_choice == Pet_species_cat_c) && ((1)))
@@ -65,5 +76,5 @@ int cbor_decode_Pet(
 	zcbor_state_t states[4];
 
 	return zcbor_entry_function(payload, payload_len, (void *)result, payload_len_out, states,
-		(zcbor_decoder_t *)decode_Pet, sizeof(states) / sizeof(zcbor_state_t), 1);
+		wrapper_decode_Pet, sizeof(states) / sizeof(zcbor_state_t), 1);
 }

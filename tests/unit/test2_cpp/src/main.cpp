@@ -9,6 +9,16 @@
 #include <stdio.h>
 #include <pet_decode.h>
 
+static bool zcbor_int32_encode_wrapper(zcbor_state_t *state, const void *input)
+{
+	return zcbor_int32_encode(state, static_cast<const int32_t *>(input));
+}
+
+static bool zcbor_int32_pexpect_wrapper(zcbor_state_t *state, void *expected)
+{
+	return zcbor_int32_pexpect(state, static_cast<int32_t *>(expected));
+}
+
 int main(void)
 {
 	uint8_t payload[100] = {0};
@@ -21,6 +31,8 @@ int main(void)
 	bool false_ = false;
 	float eleven_six = 11.6;
 	double thirteen_eight = 13.8;
+	int32_t fourteen = 14;
+	int32_t fifteen = 15;
 	size_t one = 1;
 	bool one_b = 1;
 	struct zcbor_string dummy_string;
@@ -60,8 +72,8 @@ int main(void)
 	zcbor_map_start_encode(state_e, 0);
 	zcbor_map_end_encode(state_e, 0);
 	zcbor_list_end_encode(state_e, 1);
-	zcbor_multi_encode(1, (zcbor_encoder_t *)zcbor_int32_put, state_e, (void*)14, 0);
-	bool ret = zcbor_multi_encode_minmax(1, 1, &one, (zcbor_encoder_t *)zcbor_int32_put, state_e, (void*)15, 0);
+	zcbor_multi_encode(1, zcbor_int32_encode_wrapper, state_e, &fourteen, 0);
+	bool ret = zcbor_multi_encode_minmax(1, 1, &one, zcbor_int32_encode_wrapper, state_e, &fifteen, 0);
 
 	if (!ret) {
 		printf("Encode error: %d\r\n", zcbor_peek_error(state_e));
@@ -97,8 +109,8 @@ int main(void)
 	zcbor_map_start_decode(state_d);
 	zcbor_map_end_decode(state_d);
 	zcbor_list_end_decode(state_d);
-	zcbor_multi_decode(1, 1, &one, (zcbor_decoder_t *)zcbor_int32_expect, state_d, (void*)14, 0);
-	ret = zcbor_present_decode(&one_b, (zcbor_decoder_t *)zcbor_int32_expect, state_d, (void*)15);
+	zcbor_multi_decode(1, 1, &one, zcbor_int32_pexpect_wrapper, state_d, &fourteen, 0);
+	ret = zcbor_present_decode(&one_b, zcbor_int32_pexpect_wrapper, state_d, &fifteen);
 
 	if (!ret) {
 		printf("Decode error: %d\r\n", zcbor_peek_error(state_d));
